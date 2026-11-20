@@ -1,0 +1,13 @@
+[Unit]
+Description=Huawei keyboard backlight timeout
+After=systemd-modules-load.service
+Documentation=file:/etc/huawei-kbdlight-timeout.conf
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/bin/modprobe huawei_wmi
+ExecStart=/usr/local/bin/huawei-kbdlight apply
+
+[Install]
+WantedBy=multi-user.target

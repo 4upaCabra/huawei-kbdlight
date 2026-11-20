@@ -1,0 +1,9 @@
+#!/bin/sh
+# EC забывает таймаут подсветки после гибернации (машина полностью обесточивается).
+# system-sleep hook: $1 = pre|post, $2 = suspend|hibernate|hybrid-sleep|...
+[ "$1" = post ] || exit 0
+case $2 in
+	hibernate | hybrid-sleep | suspend-then-hibernate) ;;
+	*) exit 0 ;;
+esac
+[ -x /usr/local/bin/huawei-kbdlight ] && /usr/local/bin/huawei-kbdlight apply

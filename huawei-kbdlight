@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Таймаут подсветки клавиатуры Huawei через debugfs-интерфейс модуля huawei_wmi.
+# Команды WMI: \SKBT = 0x1106 (запись), \GKBT = 0x1206 (чтение).
+# Значение (секунды) передаётся в битах 16..31 аргумента, 0 — подсветка не гаснет.
+set -euo pipefail
+
+DBG=${HUAWEI_KBDLIGHT_DBG:-/sys/kernel/debug/huawei-wmi}
+CONF=${HUAWEI_KBDLIGHT_CONF:-/etc/huawei-kbdlight-timeout.conf}
+
+KBDLIGHT_TIMEOUT_SET=0x1106
+KBDLIGHT_TIMEOUT_GET=0x1206
+
+die() { printf 'huawei-kbdlight: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+	cat <<'EOF'
+Использование:
+  huawei-kbdlight                 применить значение из конфига
+  huawei-kbdlight get             показать значение из EC
+  huawei-kbdlight status          конфиг + значение из EC
+  huawei-kbdlight set <секунды>   записать в конфиг и применить
+
+Конфиг: /etc/huawei-kbdlight-timeout.conf
+  0 — подсветка не гаснет; 15/30/60/300 — типовые значения.
+Чтение и запись требуют root (debugfs).
+EOF
+}
+
+# u64 аргумента WMI: команда в младших 16 битах, секунды — в битах 16..31
+arg_value() { printf '0x%08x' $(( ($1 << 16) | $2 )); }
+
+# Ответ ядра: [{4 байта префикса},{256 байт: STAT, младший байт, старший, ...}]
+parse_dump() {
+	local dump=$1
+	local -a b
+	mapfile -t b < <(grep -oE '0x[0-9a-f]{2}' <<<"$dump")
+	((${#b[@]} >= 7)) || die "непонятный ответ ядра: $dump"
+	printf '%d %d %d\n' "$((b[4]))" "$((b[5]))" "$((b[6]))"
+}
+
+wmi() {
+	local i
+	for i in 1 2 3 4 5 6 7 8 9 10; do
+		[[ -e $DBG/arg ]] && break
+		sleep 0.5
+	done
+	[[ -e $DBG/arg ]] || die "нет $DBG/arg — модуль huawei_wmi не загружен"
+	printf '%s\n' "$1" > "$DBG/arg"
+	cat "$DBG/call" 2>/dev/null || true
+}
+
+current_timeout() {
+	local dump stat lo hi
+	dump=$(wmi "$(arg_value 0 "$KBDLIGHT_TIMEOUT_GET")")
+	read -r stat lo hi <<<"$(parse_dump "$dump")"
+	((stat == 0)) || die "EC вернул статус $stat на чтение"
+	echo $((lo | (hi << 8)))
+}
+
+set_timeout() {
+	local secs=$1 dump stat i
+	[[ $secs =~ ^[0-9]+$ ]] || die "секунды должны быть целым числом"
+	((secs <= 65535)) || die "допустимо 0..65535 секунд"
+
+	dump=$(wmi "$(arg_value "$secs" "$KBDLIGHT_TIMEOUT_SET")")
+	read -r stat _ _ <<<"$(parse_dump "$dump")"
+	((stat == 0)) || die "EC отклонил запись, статус $stat"
+
+	for i in 1 2 3; do
+		(( $(current_timeout) == secs )) && return 0
+		sleep 0.2
+	done
+	die "EC не сохранил значение (ожидалось $secs с)"
+}
+
+read_conf() {
+	[[ -r $CONF ]] || die "нет конфига $CONF"
+	# shellcheck disable=SC1090
+	. "$CONF"
+	[[ ${TIMEOUT:-} =~ ^[0-9]+$ ]] || die "в $CONF должно быть TIMEOUT=число"
+	echo "$TIMEOUT"
+}
+
+write_conf() {
+	cat >"$CONF" <<EOF
+# Таймаут подсветки клавиатуры в секундах. 0 — не гаснет.
+# Типовые значения: 15, 30, 60, 300.
+TIMEOUT=$1
+EOF
+}
+
+main() {
+	case ${1:-apply} in
+	apply)
+		set_timeout "$(read_conf)"
+		;;
+	get)
+		current_timeout
+		;;
+	status)
+		printf 'конфиг: %s с\nEC:     %s с\n' "$(read_conf)" "$(current_timeout)"
+		;;
+	set)
+		[[ $# -eq 2 ]] || die "использование: huawei-kbdlight set <секунды>"
+		set_timeout "$2"
+		write_conf "$2"
+		printf 'таймаут подсветки: %s с (записано в %s)\n' "$2" "$CONF"
+		;;
+	-h | --help | help)
+		usage
+		;;
+	*)
+		die "неизвестная команда: $1 (см. huawei-kbdlight --help)"
+		;;
+	esac
+}
+
+if [[ -z ${HUAWEI_KBDLIGHT_LIB:-} ]]; then
+	main "$@"
+fi
